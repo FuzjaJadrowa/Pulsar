@@ -1,0 +1,102 @@
+name: Bug Report
+description: Report a software bug, process failure, or crash to help us improve Pulsar.
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug! Please fill out the fields below and remove any passwords, cookies, tokens, or private URLs before submitting.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected Area
+      description: Which part of Pulsar is affected?
+      options:
+        - Downloader
+        - Converter
+        - Compressor
+        - Queue
+        - Presets / Settings
+        - Updater / Installer
+        - UI / Theme / Translations
+        - Bridge / FFmpeg
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Bug Description
+      description: What happened, and where in the app did it happen? For download issues, include the affected site or a sanitized URL.
+      placeholder: Describe the issue clearly...
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: Provide clear step-by-step instructions to reproduce the behavior.
+      placeholder: |
+        1. Go to: [app screen]
+        2. Do: [actions, options, and input]
+        3. Observe: [what happens]
+    validations:
+      required: true
+
+  - type: dropdown
+    id: reproducibility
+    attributes:
+      label: Does it happen every time?
+      options:
+        - Yes
+        - Sometimes
+        - Only happened once
+        - Not sure
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Windows
+        - macOS
+        - Linux (from .deb)
+        - Linux (from Flatpak)
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: os-details
+    attributes:
+      label: OS Version / Distribution
+      description: Optional number of OS build or Linux distribution.
+      placeholder: e.g. Windows 11 24H2, macOS 15.1, Ubuntu 24.04
+
+  - type: input
+    id: version
+    attributes:
+      label: Pulsar Version
+      placeholder: e.g. v3.2.1
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Application Logs / Console Output
+      description: Remove passwords, tokens, cookies, private URLs, and personal information before sharing logs.
+      render: text
+      placeholder: Paste your logs or error messages here
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Screenshots & Additional Context
+      description: Drag and drop screenshots or add any other relevant details (file format, codec, GPU/hwaccel setting, etc.).

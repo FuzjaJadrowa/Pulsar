@@ -1,0 +1,47 @@
+name: Feature Request
+description: Suggest an idea, enhancement, or new feature for Pulsar.
+labels:
+  - enhancement
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Related Area
+      description: Which part of Pulsar does this request apply to?
+      options:
+        - Downloader
+        - Converter
+        - Compressor
+        - Queue
+        - Presets / Settings
+        - UI / UX
+        - Other
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem are you trying to solve?
+      description: Describe the use case, who would benefit, and what is difficult or missing today.
+      placeholder: I'm always frustrated when... / I want to be able to...
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Describe the solution you'd like
+      description: Explain clearly what you want to happen.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you've considered
+      description: Any alternative workarounds or features you've thought about.
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional Context
+      description: Add mockups, screenshots, links, or examples to help explain your request
