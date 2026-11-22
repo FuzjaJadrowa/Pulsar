@@ -49,8 +49,11 @@ export interface SubtitleOption {
 export interface DownloaderEvent {
   id?: string;
   type?: string;
+  command?: string;
+  code?: string;
   success?: boolean;
   error?: string;
+  message?: string;
   data?: DownloaderSearchResult[];
 }
 

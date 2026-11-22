@@ -1,8 +1,11 @@
 export interface QueueBridgeEvent {
   id?: string;
   type?: string;
+  command?: string;
+  code?: string;
   success?: boolean;
   error?: string;
+  message?: string;
   filepath?: string;
   path?: string;
   output_path?: string;

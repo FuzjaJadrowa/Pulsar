@@ -41,6 +41,10 @@ pub struct CompressOptions {
     pub source_size_bytes: Option<u64>,
     #[serde(default, alias = "source_format")]
     pub source_format: Option<String>,
+    #[serde(default, alias = "is_animated")]
+    pub is_animated: Option<bool>,
+    #[serde(default, alias = "frame_count")]
+    pub frame_count: Option<u32>,
     #[serde(default, alias = "client_task_id")]
     pub client_task_id: Option<String>,
 }
@@ -57,8 +61,13 @@ pub struct BatchCompressOptions {
 struct CompressBridgePayload {
     input_path: String,
     output_path: String,
+    output_format: String,
     category: String,
     compress_mode: String,
+    target_percent: Option<f64>,
+    target_size_bytes: Option<u64>,
+    crf: Option<u32>,
+    is_animated: bool,
     source_duration_seconds: Option<f64>,
     source_size_bytes: Option<u64>,
     ffmpeg_path: String,
@@ -164,11 +173,9 @@ fn build_output_path(options: &CompressOptions, output_format: &str) -> Result<S
 }
 
 use crate::app::task_id::generate;
-use crate::features::downloads::{
-    cancel_download_blocking, is_terminal_event, terminal_event_succeeded,
-};
+use crate::infrastructure::bridge::batch::spawn_tauri_batch;
 use crate::infrastructure::ffmpeg::paths::get_ffmpeg_path;
-use tauri::Emitter;
+use crate::infrastructure::ffmpeg::probe::detect_animated_image;
 use tauri::Manager;
 
 struct PreparedCompressCommand {
@@ -201,6 +208,10 @@ fn prepare_compress_command(
     if output_format.is_empty() {
         return Err("Output format cannot be empty.".to_string());
     }
+    let is_animated = category == "image"
+        && (options.is_animated.unwrap_or(false)
+            || options.frame_count.unwrap_or(1) > 1
+            || detect_animated_image(input_path_obj));
     let output_path = build_output_path(&options, &output_format)?;
 
     let ffmpeg_path = get_ffmpeg_path();
@@ -214,11 +225,13 @@ fn prepare_compress_command(
         let _ = std::fs::remove_file(&output_path);
         error
     })?;
-    crate::infrastructure::ffmpeg::codecs::validate_ffmpeg_encoders(&ffmpeg_path, &ffmpeg_args)
-        .map_err(|error| {
-            let _ = std::fs::remove_file(&output_path);
-            error
-        })?;
+    if !is_animated {
+        crate::infrastructure::ffmpeg::codecs::validate_ffmpeg_encoders(&ffmpeg_path, &ffmpeg_args)
+            .map_err(|error| {
+                let _ = std::fs::remove_file(&output_path);
+                error
+            })?;
+    }
 
     let task_id = options
         .client_task_id
@@ -244,8 +257,13 @@ fn prepare_compress_command(
     let payload = CompressBridgePayload {
         input_path: input_path.to_string(),
         output_path,
+        output_format,
         category,
         compress_mode,
+        target_percent: options.target_percent,
+        target_size_bytes: options.target_size_bytes,
+        crf: options.crf,
+        is_animated,
         source_duration_seconds: options.source_duration_seconds,
         source_size_bytes: options.source_size_bytes,
         ffmpeg_path: ffmpeg_path.to_string_lossy().to_string(),
@@ -323,199 +341,27 @@ pub fn start_batch_compress(
     state: State<BridgeState>,
     options: BatchCompressOptions,
 ) -> Result<String, String> {
-    let task_id = options.client_task_id.trim().to_string();
-    if task_id.is_empty() {
-        return Err("Task ID cannot be empty.".to_string());
-    }
     if options.items.is_empty() {
         return Err("Batch items list cannot be empty.".to_string());
     }
 
-    let items = options.items;
-    let cancel_flag = state.register_batch_cancel(task_id.clone());
+    let category = options.items[0]
+        .category
+        .as_deref()
+        .unwrap_or("video")
+        .trim()
+        .to_lowercase();
+    let sequential = category == "video" || category == "audio";
 
-    let max_concurrent = app_handle
-        .state::<ConfigManager>()
-        .config
-        .lock()
-        .unwrap()
-        .maximum_concurrent_processes as usize;
-
-    let app_handle_clone = app_handle.clone();
-    let task_id_clone = task_id.clone();
-
-    std::thread::spawn(move || {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        let failed = std::sync::Arc::new(AtomicBool::new(false));
-        let total = items.len();
-        let category = items[0]
-            .category
-            .as_deref()
-            .unwrap_or("video")
-            .trim()
-            .to_lowercase();
-
-        let emit_event = |payload: serde_json::Value| {
-            let _ = app_handle_clone.emit("download-event", payload);
-        };
-
-        if category == "video" || category == "audio" {
-            for (idx, mut item_opts) in items.into_iter().enumerate() {
-                if cancel_flag.load(std::sync::atomic::Ordering::SeqCst) {
-                    emit_event(serde_json::json!({ "type": "cancelled", "id": task_id_clone }));
-                    let bridge_state = app_handle_clone.state::<BridgeState>();
-                    bridge_state.unregister_batch_cancel(&task_id_clone);
-                    return;
-                }
-
-                let sub_id = format!("{}_sub_{}", task_id_clone, idx);
-                item_opts.client_task_id = Some(sub_id.clone());
-
-                let bridge_state = app_handle_clone.state::<BridgeState>();
-                let sub_rx = bridge_state.register_sub_listener(sub_id.clone());
-
-                let result = start_compress_blocking(app_handle_clone.clone(), item_opts);
-                let mut item_succeeded = false;
-                match result {
-                    Ok(_) => {
-                        while let Ok(msg) = sub_rx.recv() {
-                            if cancel_flag.load(std::sync::atomic::Ordering::SeqCst) {
-                                let _ = cancel_download_blocking(
-                                    app_handle_clone.clone(),
-                                    sub_id.clone(),
-                                );
-                                break;
-                            }
-
-                            let sub_pct =
-                                msg.get("percent").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                            let overall_pct = (((idx as f64) + (sub_pct / 100.0)) / (total as f64)
-                                * 100.0)
-                                .clamp(0.0, 100.0);
-                            emit_event(serde_json::json!({
-                                "type": "progress",
-                                "id": task_id_clone,
-                                "percent": overall_pct,
-                                "item_index": idx + 1,
-                                "item_count": total
-                            }));
-
-                            if is_terminal_event(&msg) {
-                                item_succeeded = terminal_event_succeeded(&msg);
-                                break;
-                            }
-                        }
-                    }
-                    Err(error) => emit_event(serde_json::json!({
-                        "type": "item_error", "id": task_id_clone, "item_index": idx + 1, "error": error
-                    })),
-                }
-                if !item_succeeded && !cancel_flag.load(std::sync::atomic::Ordering::SeqCst) {
-                    failed.store(true, Ordering::SeqCst);
-                }
-                bridge_state.unregister_sub_listener(&sub_id);
-            }
-        } else {
-            use std::sync::atomic::{AtomicUsize, Ordering};
-            use std::sync::{Arc, Mutex};
-
-            let completed = Arc::new(AtomicUsize::new(0));
-            let items_queue = Arc::new(Mutex::new(
-                items.into_iter().enumerate().collect::<Vec<_>>(),
-            ));
-
-            let mut threads = Vec::new();
-            for _ in 0..max_concurrent {
-                let queue = items_queue.clone();
-                let completed_ref = completed.clone();
-                let cancel_ref = cancel_flag.clone();
-                let app = app_handle_clone.clone();
-                let tid = task_id_clone.clone();
-                let failed_ref = failed.clone();
-
-                let handle = std::thread::spawn(move || loop {
-                    if cancel_ref.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    let next_item = {
-                        let mut q = queue.lock().unwrap();
-                        if q.is_empty() {
-                            None
-                        } else {
-                            Some(q.remove(0))
-                        }
-                    };
-
-                    let (idx, mut item_opts) = match next_item {
-                        Some(item) => item,
-                        None => break,
-                    };
-
-                    let sub_id = format!("{}_sub_{}", tid, idx);
-                    item_opts.client_task_id = Some(sub_id.clone());
-
-                    let bridge_state = app.state::<BridgeState>();
-                    let sub_rx = bridge_state.register_sub_listener(sub_id.clone());
-
-                    let result = start_compress_blocking(app.clone(), item_opts);
-                    let mut item_succeeded = false;
-                    match result {
-                        Ok(_) => {
-                            while let Ok(msg) = sub_rx.recv() {
-                                if cancel_ref.load(Ordering::SeqCst) {
-                                    let _ = cancel_download_blocking(app.clone(), sub_id.clone());
-                                    break;
-                                }
-                                if is_terminal_event(&msg) {
-                                    item_succeeded = terminal_event_succeeded(&msg);
-                                    break;
-                                }
-                            }
-                        }
-                        Err(error) => {
-                            failed_ref.store(true, Ordering::SeqCst);
-                            let _ = app.emit("download-event", serde_json::json!({
-                                "type": "item_error", "id": tid, "item_index": idx + 1, "error": error
-                            }));
-                        }
-                    }
-                    if !item_succeeded && !cancel_ref.load(Ordering::SeqCst) {
-                        failed_ref.store(true, Ordering::SeqCst);
-                    }
-                    bridge_state.unregister_sub_listener(&sub_id);
-
-                    let count = completed_ref.fetch_add(1, Ordering::SeqCst) + 1;
-                    let pct = ((count as f64) / (total as f64) * 100.0).clamp(0.0, 100.0);
-                    let _ = app.emit(
-                        "download-event",
-                        serde_json::json!({
-                            "type": "progress",
-                            "id": tid,
-                            "percent": pct,
-                            "item_index": count,
-                            "item_count": total
-                        }),
-                    );
-                });
-                threads.push(handle);
-            }
-
-            for t in threads {
-                let _ = t.join();
-            }
-        }
-
-        if cancel_flag.load(std::sync::atomic::Ordering::SeqCst) {
-            emit_event(serde_json::json!({ "type": "cancelled", "id": task_id_clone }));
-        } else {
-            emit_event(
-                serde_json::json!({ "type": "finished", "id": task_id_clone, "success": !failed.load(std::sync::atomic::Ordering::SeqCst) }),
-            );
-        }
-
-        let bridge_state = app_handle_clone.state::<BridgeState>();
-        bridge_state.unregister_batch_cancel(&task_id_clone);
-    });
-
-    Ok(task_id)
+    spawn_tauri_batch(
+        app_handle,
+        &state,
+        options.client_task_id,
+        options.items,
+        sequential,
+        |app, mut item_opts, sub_id| {
+            item_opts.client_task_id = Some(sub_id);
+            start_compress_blocking(app, item_opts)
+        },
+    )
 }

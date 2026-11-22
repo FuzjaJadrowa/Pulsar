@@ -85,11 +85,18 @@ pub async fn fetch_metadata_converter(
     }
 
     let task_id = resolve_task_id(client_task_id)?;
+    let mut args = Vec::new();
+    let ffprobe_path = crate::infrastructure::ffmpeg::paths::get_ffprobe_path();
+    if ffprobe_path.is_file() {
+        args.push("--ffprobe-location".to_string());
+        args.push(ffprobe_path.to_string_lossy().to_string());
+    }
+    args.push(trimmed_path);
 
     let cmd = BridgeCommand {
         command: "metadata_c".to_string(),
         id: task_id.clone(),
-        args: vec![trimmed_path],
+        args,
     };
 
     tokio::task::spawn_blocking(move || {
@@ -106,13 +113,14 @@ pub async fn search(
     app_handle: AppHandle,
     query: String,
     prefix: Option<String>,
+    client_task_id: Option<String>,
 ) -> Result<String, String> {
     let trimmed_query = query.trim().to_string();
     if trimmed_query.is_empty() {
         return Err("Query cannot be empty".to_string());
     }
 
-    let task_id = build_task_id()?;
+    let task_id = resolve_task_id(client_task_id)?;
 
     let mut args: Vec<String> = Vec::new();
     crate::infrastructure::platform::append_js_runtime_args(&mut args);

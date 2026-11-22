@@ -92,7 +92,13 @@ export function applyQueueEventToItem(
   if (event.type === "finished") {
     changes.finished = true;
     changes.success = Boolean(event.success);
-    changes.error = event.error || "UNKNOWN";
+    changes.error = event.error || event.message || event.code || "UNKNOWN";
+  }
+
+  if (event.type === "error" && event.command !== "cancel") {
+    changes.finished = true;
+    changes.success = false;
+    changes.error = event.error || event.message || event.code || "UNKNOWN";
   }
 
   return changes;

@@ -152,6 +152,29 @@ describe("queue event flow", () => {
       success: true,
     });
     expect(completed).toMatchObject({ finished: true, success: true });
+
+    const validationError = applyQueueEventToItem(item, {
+      id: "bridge-task-1",
+      type: "error",
+      code: "INVALID_ARGS",
+      message: "Args must be a list of strings",
+    });
+    expect(validationError).toMatchObject({
+      finished: true,
+      success: false,
+      error: "Args must be a list of strings",
+    });
+
+    const cancelNotFound = applyQueueEventToItem(item, {
+      id: "bridge-task-1",
+      type: "error",
+      command: "cancel",
+      message: "Task not found",
+    });
+    expect(cancelNotFound).toMatchObject({
+      finished: false,
+      cancelled: false,
+    });
   });
 
   it("ignores metadata events in the download queue", () => {

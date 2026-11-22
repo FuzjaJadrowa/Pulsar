@@ -67,61 +67,163 @@ pub fn extract_file_extension(path: &str) -> String {
         .to_lowercase()
 }
 
-pub fn is_audio_copy_compatible(source_ext: &str, target_ext: &str) -> bool {
-    let src = source_ext.trim().trim_start_matches('.').to_lowercase();
-    let tgt = target_ext.trim().trim_start_matches('.').to_lowercase();
+pub fn normalize_ffprobe_codec(codec_name: &str) -> String {
+    match codec_name.trim().to_ascii_lowercase().as_str() {
+        "h264" | "avc" | "avc1" | "libx264" => "h264",
+        "hevc" | "h265" | "hvc1" | "hev1" | "libx265" => "hevc",
+        "av1" | "av01" | "libsvtav1" | "libaom-av1" => "av1",
+        "vp9" | "vp09" | "libvpx-vp9" => "vp9",
+        "vp8" | "libvpx" => "vp8",
+        "theora" | "libtheora" => "theora",
+        "mpeg2video" | "mpeg2" => "mpeg2video",
+        "mpeg4" => "mpeg4",
+        "prores" | "prores_ks" => "prores",
+        "aac" => "aac",
+        "mp3" | "libmp3lame" => "mp3",
+        "opus" | "libopus" => "opus",
+        "vorbis" | "libvorbis" => "vorbis",
+        "flac" => "flac",
+        "alac" => "alac",
+        "ac3" => "ac3",
+        "eac3" => "eac3",
+        "dts" | "dca" => "dts",
+        "mp2" => "mp2",
+        other => other,
+    }
+    .to_string()
+}
 
-    if src.is_empty() || tgt.is_empty() {
+/// Evaluates stream-copy compatibility using the actual ffprobe codec name against the
+/// target muxer/container rather than guessing from file extensions (C02).
+pub fn is_audio_codec_compatible_with_container(codec_name: &str, target_ext: &str) -> bool {
+    let codec = normalize_ffprobe_codec(codec_name);
+    let tgt = target_ext
+        .trim()
+        .trim_start_matches('.')
+        .to_ascii_lowercase();
+    if codec.is_empty() || tgt.is_empty() {
         return false;
     }
 
-    if src == tgt {
-        return true;
-    }
-
     match tgt.as_str() {
-        "mp3" => src == "mp3",
-        "wav" => src == "wav",
-        "flac" => src == "flac",
-        "aac" => src == "aac" || src == "m4a",
-        "m4a" => src == "m4a" || src == "aac" || src == "mp4",
-        "ogg" | "opus" => src == "ogg" || src == "opus" || src == "webm",
-        "webm" | "ogv" => src == "webm" || src == "ogg" || src == "opus",
-        "mp4" | "mov" | "m4v" => {
-            src == "mp4"
-                || src == "mov"
-                || src == "m4v"
-                || src == "m4a"
-                || src == "aac"
-                || src == "mp3"
-                || src == "flac"
-        }
-        "mkv" => src != "wav",
+        "mp3" => codec == "mp3",
+        "aac" => codec == "aac",
+        "flac" => codec == "flac",
+        "opus" => codec == "opus",
+        "m4a" => matches!(codec.as_str(), "aac" | "alac"),
+        "ogg" | "ogv" => matches!(codec.as_str(), "vorbis" | "opus" | "flac"),
+        "webm" => matches!(codec.as_str(), "opus" | "vorbis"),
+        "wav" => matches!(
+            codec.as_str(),
+            "pcm_s16le" | "pcm_s24le" | "pcm_s32le" | "pcm_u8" | "pcm_f32le"
+        ),
+        "aiff" => matches!(
+            codec.as_str(),
+            "pcm_s16be" | "pcm_s24be" | "pcm_s32be" | "pcm_s8"
+        ),
+        "mp4" | "m4v" => matches!(
+            codec.as_str(),
+            "aac" | "mp3" | "ac3" | "eac3" | "flac" | "opus" | "alac"
+        ),
+        "mov" => matches!(
+            codec.as_str(),
+            "aac"
+                | "alac"
+                | "mp3"
+                | "flac"
+                | "ac3"
+                | "eac3"
+                | "pcm_s16le"
+                | "pcm_s16be"
+                | "pcm_s24le"
+                | "pcm_s24be"
+                | "pcm_f32le"
+        ),
+        "mkv" => matches!(
+            codec.as_str(),
+            "aac"
+                | "mp3"
+                | "opus"
+                | "vorbis"
+                | "flac"
+                | "ac3"
+                | "eac3"
+                | "dts"
+                | "alac"
+                | "mp2"
+                | "pcm_s16le"
+                | "pcm_s16be"
+                | "pcm_s24le"
+                | "pcm_s24be"
+                | "wmav1"
+                | "wmav2"
+        ),
+        "flv" => matches!(codec.as_str(), "aac" | "mp3"),
+        "avi" => matches!(codec.as_str(), "mp3" | "ac3" | "aac" | "pcm_s16le" | "mp2"),
+        "ts" => matches!(codec.as_str(), "aac" | "ac3" | "eac3" | "mp3" | "mp2"),
+        "vob" => matches!(codec.as_str(), "ac3" | "mp2" | "dts" | "pcm_s16be"),
+        "wma" | "wmv" => matches!(codec.as_str(), "wmav1" | "wmav2" | "wmapro"),
         _ => false,
     }
 }
 
-pub fn is_video_copy_compatible(source_ext: &str, target_ext: &str) -> bool {
-    let src = source_ext.trim().trim_start_matches('.').to_lowercase();
-    let tgt = target_ext.trim().trim_start_matches('.').to_lowercase();
-
-    if src.is_empty() || tgt.is_empty() {
+/// Evaluates video stream-copy compatibility using the actual ffprobe codec name against
+/// the target muxer/container rather than guessing from file extensions (C02).
+pub fn is_video_codec_compatible_with_container(codec_name: &str, target_ext: &str) -> bool {
+    let codec = normalize_ffprobe_codec(codec_name);
+    let tgt = target_ext
+        .trim()
+        .trim_start_matches('.')
+        .to_ascii_lowercase();
+    if codec.is_empty() || tgt.is_empty() {
         return false;
     }
 
-    if tgt == "gif" {
-        return src == "gif";
-    }
-
-    if src == tgt {
-        return true;
-    }
-
     match tgt.as_str() {
-        "mp4" | "mov" | "m4v" => src == tgt,
-        "webm" => src == "webm" || src == "ogv",
-        "mkv" => src != "gif",
-        "avi" => src == "avi" || src == "mp4" || src == "mov",
+        "gif" => codec == "gif",
+        "webm" => matches!(codec.as_str(), "vp8" | "vp9" | "av1"),
+        "ogv" => matches!(codec.as_str(), "theora" | "vp8" | "vp9"),
+        "mp4" | "m4v" => matches!(
+            codec.as_str(),
+            "h264" | "hevc" | "av1" | "vp9" | "mpeg4" | "mpeg2video" | "mjpeg"
+        ),
+        "mov" => matches!(
+            codec.as_str(),
+            "h264" | "hevc" | "av1" | "prores" | "mpeg4" | "mpeg2video" | "mjpeg" | "dvvideo"
+        ),
+        "mkv" => matches!(
+            codec.as_str(),
+            "h264"
+                | "hevc"
+                | "vp8"
+                | "vp9"
+                | "av1"
+                | "mpeg4"
+                | "mpeg2video"
+                | "theora"
+                | "prores"
+                | "wmv1"
+                | "wmv2"
+                | "wmv3"
+                | "vc1"
+                | "flv1"
+                | "mjpeg"
+        ),
+        "avi" => matches!(
+            codec.as_str(),
+            "h264"
+                | "mpeg4"
+                | "mpeg2video"
+                | "msmpeg4v2"
+                | "msmpeg4v3"
+                | "mjpeg"
+                | "dvvideo"
+                | "wmv2"
+        ),
+        "flv" => matches!(codec.as_str(), "h264" | "flv1" | "vp6" | "vp6f" | "vp6a"),
+        "ts" => matches!(codec.as_str(), "h264" | "hevc" | "mpeg2video" | "mpeg4"),
+        "vob" => matches!(codec.as_str(), "mpeg2video" | "mpeg1video"),
+        "wmv" => matches!(codec.as_str(), "wmv1" | "wmv2" | "wmv3" | "vc1"),
         _ => false,
     }
 }

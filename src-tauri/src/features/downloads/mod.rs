@@ -3,9 +3,7 @@ pub mod file_ops;
 use self::args::build_subtitle_args;
 use crate::app::config::ConfigManager;
 use crate::infrastructure::bridge::parse_time_to_seconds;
-pub use crate::infrastructure::bridge::{
-    is_terminal_event, terminal_event_succeeded, BridgeCommand, BridgeState,
-};
+pub use crate::infrastructure::bridge::{BridgeCommand, BridgeState};
 use serde::Deserialize;
 use tauri::{AppHandle, Manager};
 
@@ -623,7 +621,18 @@ pub(crate) fn cancel_download_blocking(
 
     let state = app_handle.state::<BridgeState>();
     let trimmed = task_id.trim().to_string();
-    state.cancel_batch(&trimmed);
+
+    // If cancelling a parent batch ID, cancel every active subtask directly instead of
+    // sending the unknown parent batch ID to Bridge (Q01).
+    if let Some(sub_ids) = state.cancel_batch_and_collect_subtasks(&trimmed) {
+        for sub_id in sub_ids {
+            state.cancel_pending_task(&sub_id);
+            let _ = state.try_send_cancel_if_running(&sub_id);
+            state.clear_ffmpeg_range(&sub_id);
+        }
+        return Ok(());
+    }
+
     state.cancel_pending_task(&trimmed);
 
     let cmd = BridgeCommand {
@@ -646,7 +655,14 @@ pub async fn cancel_download(app_handle: AppHandle, task_id: String) -> Result<(
     let trimmed = task_id.trim().to_string();
     {
         let state = app_handle.state::<BridgeState>();
-        state.cancel_batch(&trimmed);
+        if let Some(sub_ids) = state.cancel_batch_and_collect_subtasks(&trimmed) {
+            for sub_id in sub_ids {
+                state.cancel_pending_task(&sub_id);
+                let _ = state.try_send_cancel_if_running(&sub_id);
+                state.clear_ffmpeg_range(&sub_id);
+            }
+            return Ok(());
+        }
         state.cancel_pending_task(&trimmed);
     }
 

@@ -57,16 +57,22 @@ pub struct QueueManager {
 impl QueueManager {
     pub fn new() -> Result<Self, String> {
         let db_path = Self::get_queue_path();
+        Self::open_at(&db_path)
+    }
+
+    pub fn open_at(db_path: &std::path::Path) -> Result<Self, String> {
         if let Some(parent) = db_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                format!(
-                    "Failed to create queue database directory {}: {e}",
-                    parent.display()
-                )
-            })?;
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|e| {
+                    format!(
+                        "Failed to create queue database directory {}: {e}",
+                        parent.display()
+                    )
+                })?;
+            }
         }
 
-        let mut connection = Connection::open(&db_path)
+        let mut connection = Connection::open(db_path)
             .map_err(|e| format!("Failed to open queue database {}: {e}", db_path.display()))?;
         connection
             .execute_batch(
@@ -353,5 +359,101 @@ impl QueueManager {
         transaction
             .commit()
             .map_err(|e| format!("Failed to commit queue transaction: {e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn temp_db_path(label: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir()
+            .join(format!("pulsar-queue-test-{label}-{nanos}"))
+            .join("queue.sqlite3")
+    }
+
+    fn sample_item(id: &str, status: &str, progress: f64) -> QueueItemState {
+        QueueItemState {
+            id: id.to_string(),
+            item_type: "convert".to_string(),
+            title: format!("Item {id}"),
+            thumbnail: String::new(),
+            status: status.to_string(),
+            progress,
+            eta: "00:12".to_string(),
+            added_at: 1_700_000_000,
+            payload: json!({ "input_path": "a.mkv", "output_format": "mp4" }),
+            path: "out.mp4".to_string(),
+            skipped_by_stop: false,
+            pending_start_reason: Some("convert".to_string()),
+            source: "convert".to_string(),
+        }
+    }
+
+    #[test]
+    fn sqlite_queue_round_trip_and_interrupted_normalization() {
+        let db_path = temp_db_path("roundtrip");
+        {
+            let mgr = QueueManager::open_at(&db_path).unwrap();
+            let state = QueueState {
+                items: vec![
+                    sample_item("active-1", "downloading", 54.0),
+                    sample_item("done-2", "completed", 100.0),
+                    sample_item("queued-3", "pending", 0.0),
+                ],
+                priority_queue: vec![
+                    "queued-3".to_string(),
+                    "ghost-id".to_string(),
+                    "queued-3".to_string(),
+                ],
+            };
+            mgr.save(&state).unwrap();
+        }
+
+        // Reopen database from disk to verify persistence and normalization on startup.
+        let mgr = QueueManager::open_at(&db_path).unwrap();
+        let loaded = mgr.load().unwrap();
+        assert_eq!(loaded.items.len(), 3);
+        assert_eq!(loaded.items[0].id, "active-1");
+        assert_eq!(loaded.items[0].status, "pending");
+        assert_eq!(loaded.items[0].progress, 0.0);
+        assert_eq!(loaded.items[0].eta, "--");
+        assert_eq!(loaded.items[1].status, "completed");
+        assert_eq!(loaded.items[1].progress, 100.0);
+        assert_eq!(loaded.priority_queue, vec!["queued-3".to_string()]);
+
+        // Delete item and verify priority queue cascades cleanly.
+        let updated = QueueState {
+            items: vec![loaded.items[1].clone()],
+            priority_queue: vec![],
+        };
+        mgr.save(&updated).unwrap();
+        let reloaded = mgr.load().unwrap();
+        assert_eq!(reloaded.items.len(), 1);
+        assert_eq!(reloaded.items[0].id, "done-2");
+        assert!(reloaded.priority_queue.is_empty());
+
+        let _ = std::fs::remove_dir_all(db_path.parent().unwrap());
+    }
+
+    #[test]
+    fn sqlite_queue_rejects_future_schema_version() {
+        let db_path = temp_db_path("future-version");
+        std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch("PRAGMA user_version = 99;").unwrap();
+        }
+        let err = QueueManager::open_at(&db_path)
+            .err()
+            .expect("future schema version must fail");
+        assert!(err.contains("newer than supported"));
+
+        let _ = std::fs::remove_dir_all(db_path.parent().unwrap());
     }
 }

@@ -369,6 +369,10 @@ export const Compressor: React.FC<CompressorProps> = ({ active = true }) => {
         ? Number(metadata.size_bytes)
         : null,
       source_format: String(metadata.extension || ""),
+      is_animated: Boolean(metadata.is_animated),
+      frame_count: Number.isFinite(Number(metadata.frame_count))
+        ? Number(metadata.frame_count)
+        : null,
       path: outputPath,
     };
   };
@@ -435,6 +439,10 @@ export const Compressor: React.FC<CompressorProps> = ({ active = true }) => {
             ? Number(file.size_bytes)
             : null,
           source_format: String(file.extension || ""),
+          is_animated: Boolean(file.is_animated),
+          frame_count: Number.isFinite(Number(file.frame_count))
+            ? Number(file.frame_count)
+            : null,
         };
       });
 

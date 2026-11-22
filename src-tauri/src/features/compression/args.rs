@@ -5,6 +5,7 @@ use crate::infrastructure::ffmpeg::hwaccel::{
     append_hwaccel_input_args, append_video_quality_args, find_vaapi_device,
     resolve_video_encoder_with_probe, vaapi_upload_filter, ResolvedVideoEncoder,
 };
+use crate::infrastructure::ffmpeg::probe::detect_animated_image;
 use std::path::Path;
 
 fn parse_kbps(value: Option<&str>, max: u32) -> Option<u32> {
@@ -99,6 +100,11 @@ where
     args.push("-i".to_string());
     args.push(options.input_path.clone());
 
+    let is_animated_image = category == "image"
+        && (options.is_animated.unwrap_or(false)
+            || options.frame_count.unwrap_or(1) > 1
+            || detect_animated_image(Path::new(&options.input_path)));
+
     if category == "audio" {
         args.push("-map".to_string());
         args.push("0:a?".to_string());
@@ -106,8 +112,11 @@ where
     } else if category == "image" {
         args.push("-map".to_string());
         args.push("0:v?".to_string());
-        args.push("-frames:v".to_string());
-        args.push("1".to_string());
+        // C04: Never truncate animated images (GIF, animated WebP, APNG) to a single frame.
+        if !is_animated_image {
+            args.push("-frames:v".to_string());
+            args.push("1".to_string());
+        }
     } else {
         args.push("-map".to_string());
         args.push("0:v?".to_string());
@@ -158,7 +167,44 @@ where
                     quality_percent = (target as f64 / source as f64) * 100.0;
                 }
             }
-        } else if mode == "quality" {
+        }
+
+        if is_animated_image {
+            let quality_score = if mode == "quality" {
+                let crf = options.crf.unwrap_or(26).min(51) as f64;
+                clamp(100.0 - (crf / 51.0) * 85.0, 10.0, 100.0).round() as u32
+            } else {
+                clamp(quality_percent, 10.0, 100.0).round() as u32
+            };
+            match output_format.as_str() {
+                "gif" => {
+                    args.extend(["-loop".to_string(), "0".to_string()]);
+                }
+                "webp" => {
+                    args.extend([
+                        "-c:v".to_string(),
+                        "libwebp_anim".to_string(),
+                        "-loop".to_string(),
+                        "0".to_string(),
+                        "-quality".to_string(),
+                        quality_score.to_string(),
+                    ]);
+                }
+                "png" => {
+                    args.extend([
+                        "-f".to_string(),
+                        "apng".to_string(),
+                        "-plays".to_string(),
+                        "0".to_string(),
+                    ]);
+                }
+                _ => {}
+            }
+            args.push(output_path.to_string());
+            return Ok(args);
+        }
+
+        if mode == "quality" {
             let crf = options.crf.unwrap_or(26);
             let qscale = qscale_from_crf(crf);
             args.push("-q:v".to_string());
@@ -308,8 +354,32 @@ mod tests {
             source_duration_seconds: Some(60.0),
             source_size_bytes: Some(20_000_000),
             source_format: Some(format.to_string()),
+            is_animated: None,
+            frame_count: None,
             client_task_id: None,
         }
+    }
+
+    #[test]
+    fn c04_animated_images_never_emit_single_frame_truncation() {
+        for fmt in ["gif", "webp", "png"] {
+            let mut opts = sample_compress_options("image", fmt, "percent");
+            opts.is_animated = Some(true);
+            opts.frame_count = Some(4);
+            let args =
+                build_ffmpeg_args_with_probe(&opts, &format!("out.{fmt}"), None, None, |_| true)
+                    .unwrap();
+            assert!(
+                !args.windows(2).any(|w| w == ["-frames:v", "1"]),
+                "Animated {fmt} must not emit -frames:v 1: {args:?}"
+            );
+        }
+
+        // Static image still preserves single-frame compression path.
+        let static_opts = sample_compress_options("image", "jpg", "percent");
+        let static_args =
+            build_ffmpeg_args_with_probe(&static_opts, "out.jpg", None, None, |_| true).unwrap();
+        assert!(static_args.windows(2).any(|w| w == ["-frames:v", "1"]));
     }
 
     #[test]

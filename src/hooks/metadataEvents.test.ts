@@ -49,5 +49,33 @@ describe("metadata request flow", () => {
         "current-task",
       ),
     ).toEqual({ kind: "error", message: null });
+    expect(
+      resolveMetadataEvent(
+        {
+          id: "current-task",
+          type: "error",
+          code: "INVALID_ARGS",
+          message: "Args must be a list of strings",
+        },
+        "current-task",
+      ),
+    ).toEqual({ kind: "error", message: "Args must be a list of strings" });
+    expect(
+      resolveMetadataEvent(
+        {
+          id: "current-task",
+          type: "error",
+          command: "cancel",
+          message: "Task not found",
+        },
+        "current-task",
+      ),
+    ).toEqual({ kind: "pending" });
+    expect(
+      resolveMetadataEvent(
+        { id: "current-task", type: "cancelled" },
+        "current-task",
+      ),
+    ).toEqual({ kind: "cancelled" });
   });
 });

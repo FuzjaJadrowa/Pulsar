@@ -184,6 +184,28 @@ export const Downloader: React.FC<DownloaderProps> = ({ active = true }) => {
   const searchRevealTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
+  const searchTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearSearchTimeout = () => {
+    if (searchTimeoutRef.current !== null) {
+      clearTimeout(searchTimeoutRef.current);
+      searchTimeoutRef.current = null;
+    }
+  };
+
+  const cancelActiveSearch = () => {
+    clearSearchTimeout();
+    if (searchRevealTimerRef.current) {
+      clearTimeout(searchRevealTimerRef.current);
+      searchRevealTimerRef.current = null;
+    }
+    const activeId = currentSearchIdRef.current;
+    currentSearchIdRef.current = null;
+    setIsSearching(false);
+    if (activeId) {
+      invoke("cancel_download", { taskId: activeId }).catch(() => {});
+    }
+  };
 
   const urlInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -231,6 +253,8 @@ export const Downloader: React.FC<DownloaderProps> = ({ active = true }) => {
         payload.type === "search_results" &&
         payload.id === currentSearchIdRef.current
       ) {
+        clearSearchTimeout();
+        currentSearchIdRef.current = null;
         setIsSearching(false);
         setIsDashboardVisible(false);
         resetMetadataState();
@@ -246,14 +270,27 @@ export const Downloader: React.FC<DownloaderProps> = ({ active = true }) => {
       }
 
       if (
-        payload.type === "finished" &&
         payload.id === currentSearchIdRef.current &&
-        payload.success === false
+        payload.type === "cancelled"
       ) {
+        clearSearchTimeout();
+        currentSearchIdRef.current = null;
+        setIsSearching(false);
+      }
+
+      if (
+        payload.id === currentSearchIdRef.current &&
+        ((payload.type === "finished" && payload.success === false) ||
+          (payload.type === "error" && payload.command !== "cancel"))
+      ) {
+        clearSearchTimeout();
+        currentSearchIdRef.current = null;
         setIsSearching(false);
         showNotification(
           t("common.error"),
-          payload.error || t("downloader.errors.searchFailed"),
+          payload.error ||
+            payload.message ||
+            t("downloader.errors.searchFailed"),
           "error",
         );
         setSearchResults([]);
@@ -264,8 +301,15 @@ export const Downloader: React.FC<DownloaderProps> = ({ active = true }) => {
     return () => {
       isMounted = false;
       unsubPromise.then((unsub) => unsub());
+      clearSearchTimeout();
       if (searchRevealTimerRef.current) {
         clearTimeout(searchRevealTimerRef.current);
+      }
+      if (currentSearchIdRef.current) {
+        invoke("cancel_download", { taskId: currentSearchIdRef.current }).catch(
+          () => {},
+        );
+        currentSearchIdRef.current = null;
       }
     };
   }, [provider]);
@@ -333,18 +377,46 @@ export const Downloader: React.FC<DownloaderProps> = ({ active = true }) => {
       setSearchResults([]);
       const maxResults = config?.maximum_search_results ?? 10;
       const prefix = `${provider}${maxResults}`;
-      try {
-        const taskId = await invoke<string>("search", { query: raw, prefix });
-        currentSearchIdRef.current = taskId;
-      } catch (error) {
-        console.error("Search invocation failed:", error);
-        setIsSearching(false);
+      const clientTaskId = `search-${Date.now()}-${Math.floor(
+        Math.random() * 1000,
+      )
+        .toString()
+        .padStart(3, "0")}`;
+      currentSearchIdRef.current = clientTaskId;
+      clearSearchTimeout();
+      searchTimeoutRef.current = setTimeout(() => {
+        if (currentSearchIdRef.current !== clientTaskId) return;
+        clearSearchTimeout();
         currentSearchIdRef.current = null;
+        setIsSearching(false);
+        invoke("cancel_download", { taskId: clientTaskId }).catch(() => {});
         showNotification(
           t("common.error"),
           t("downloader.errors.searchFailed"),
           "error",
         );
+      }, 45_000);
+      try {
+        const taskId = await invoke<string>("search", {
+          query: raw,
+          prefix,
+          clientTaskId,
+        });
+        if (currentSearchIdRef.current === clientTaskId) {
+          currentSearchIdRef.current = taskId;
+        }
+      } catch (error) {
+        console.error("Search invocation failed:", error);
+        if (currentSearchIdRef.current === clientTaskId) {
+          clearSearchTimeout();
+          setIsSearching(false);
+          currentSearchIdRef.current = null;
+          showNotification(
+            t("common.error"),
+            t("downloader.errors.searchFailed"),
+            "error",
+          );
+        }
       }
     }
   };
@@ -429,6 +501,7 @@ export const Downloader: React.FC<DownloaderProps> = ({ active = true }) => {
   ]);
 
   const resetToZen = (nextUrl = "") => {
+    cancelActiveSearch();
     setUrl(nextUrl);
     setIsDashboardVisible(false);
     setIsSearchMode(false);
