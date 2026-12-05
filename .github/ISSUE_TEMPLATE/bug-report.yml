@@ -52,7 +52,7 @@ body:
     attributes:
       label: Does it happen every time?
       options:
-        - Yes
+        - "Yes"
         - Sometimes
         - Only happened once
         - Not sure
